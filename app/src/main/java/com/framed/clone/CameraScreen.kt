@@ -64,12 +64,18 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     var smoothResult by remember { mutableStateOf<CompositionResult?>(null) }
     var lastSeenAt by remember { mutableLongStateOf(0L) }
 
+    var autoZoom by remember { mutableStateOf(true) }
+    var manualZoom by remember { mutableFloatStateOf(1f) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var minZoom by remember { mutableFloatStateOf(1f) }
+    var maxZoom by remember { mutableFloatStateOf(4f) }
+    var currentZoom by remember { mutableFloatStateOf(1f) }
+
     LaunchedEffect(rawResult) {
         val r = rawResult ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
         val valid = r.subjectBox.width > 0f
         if (!valid) {
-            // keep last lock for 700ms before clearing (hysteresis)
             if (now - lastSeenAt > 700L) smoothResult = null
             return@LaunchedEffect
         }
@@ -98,6 +104,30 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 )
             )
         }
+    }
+
+    // Auto-zoom effect
+    LaunchedEffect(smoothResult, autoZoom) {
+        val cam = camera ?: return@LaunchedEffect
+        if (!autoZoom) return@LaunchedEffect
+        val r = smoothResult ?: return@LaunchedEffect
+        if (r.subjectBox.width == 0f) return@LaunchedEffect
+        val target = ZoomController.targetZoom(r.subjectBox, minZoom, maxZoom)
+        val next = ZoomController.smooth(currentZoom, target)
+        val clamped = next.coerceIn(minZoom, maxZoom)
+        currentZoom = clamped
+        try {
+            cam.cameraControl.setZoomRatio(clamped)
+        } catch (_: Exception) {}
+    }
+
+    // Manual zoom effect
+    LaunchedEffect(manualZoom) {
+        val cam = camera ?: return@LaunchedEffect
+        if (autoZoom) return@LaunchedEffect
+        try {
+            cam.cameraControl.setZoomRatio(manualZoom.coerceIn(minZoom, maxZoom))
+        } catch (_: Exception) {}
     }
 
     val previewView = remember {
@@ -134,13 +164,19 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                     )
                 }
             provider.unbindAll()
-            provider.bindToLifecycle(
+            val bound = provider.bindToLifecycle(
                 lifecycleOwner,
                 CameraSelector.DEFAULT_BACK_CAMERA,
                 preview,
                 analysis,
                 imageCapture
             )
+            camera = bound
+            val zoomState = bound.cameraInfo.zoomState.value
+            minZoom = zoomState?.minZoomRatio ?: 1f
+            maxZoom = zoomState?.maxZoomRatio ?: 4f
+            currentZoom = zoomState?.zoomRatio ?: 1f
+            manualZoom = currentZoom
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -153,6 +189,38 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom
         ) {
+            // Zoom controls
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            ) {
+                Text("AUTO", color = if (autoZoom) Amber else Paper.copy(alpha = 0.5f), fontSize = 12.sp)
+                Switch(
+                    checked = autoZoom,
+                    onCheckedChange = { autoZoom = it },
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+                Slider(
+                    value = if (autoZoom) currentZoom else manualZoom,
+                    onValueChange = {
+                        autoZoom = false
+                        manualZoom = it
+                    },
+                    valueRange = minZoom..maxZoom,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Amber,
+                        activeTrackColor = Amber
+                    )
+                )
+                Text(
+                    String.format("%.1fx", if (autoZoom) currentZoom else manualZoom),
+                    color = Paper,
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
             smoothResult?.suggestion?.let {
                 Text(it, color = Paper, fontSize = 16.sp)
                 Spacer(Modifier.height(12.dp))
@@ -178,7 +246,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Ink),
                 modifier = Modifier.size(72.dp)
             ) { Text("✦", fontSize = 28.sp) }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
