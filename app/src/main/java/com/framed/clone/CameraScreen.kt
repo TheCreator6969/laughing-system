@@ -75,7 +75,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     var maxZoom by remember { mutableFloatStateOf(4f) }
     var currentZoom by remember { mutableFloatStateOf(1f) }
 
-    // Subject feed from analyzer
     val subjectState = remember { mutableStateOf<RectF?>(null) }
     LaunchedEffect(subjectState.value) {
         rawSubject = subjectState.value
@@ -90,15 +89,12 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 }
                 r
             }
-            lockedTarget != null -> {
-                CompositionEngine.track(rawSubject, lockedTarget)
-            }
+            lockedTarget != null -> CompositionEngine.track(rawSubject, lockedTarget)
             else -> null
         }
         if (result != null) lastResult = result
     }
 
-    // Auto zoom while locked
     LaunchedEffect(lockedTarget, result?.alignment) {
         val cam = camera ?: return@LaunchedEffect
         val r = result ?: return@LaunchedEffect
@@ -144,8 +140,8 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 .also {
                     it.setAnalyzer(
                         Executors.newSingleThreadExecutor(),
-                        FrameAnalyzer(scope, detector) { r ->
-                            subjectState.value = if (r.hasSubject) r.subjectBox else null
+                        FrameAnalyzer(scope, detector) { box ->
+                            subjectState.value = box
                         }
                     )
                 }
@@ -177,7 +173,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom
         ) {
-            // guidance text
             result?.suggestion?.let { s ->
                 Surface(
                     color = Color.Black.copy(alpha = 0.55f),
@@ -199,7 +194,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // Scan button
                 Button(
                     onClick = {
                         scanning = true
@@ -220,7 +214,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                     Text(if (lockedTarget == null) "Scan ✦" else "Re-scan")
                 }
 
-                // Shutter
                 Button(
                     onClick = {
                         val ic = imageCapture ?: return@Button
@@ -248,7 +241,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                     Text("✦", fontSize = 30.sp)
                 }
 
-                // Zoom readout + reset
                 TextButton(onClick = {
                     lockedTarget = null
                     scanning = false
@@ -275,7 +267,6 @@ fun CompositionOverlay(result: CompositionResult?, locked: Boolean, modifier: Mo
         val w = size.width
         val h = size.height
 
-        // thirds grid
         val grid = Color.White.copy(alpha = 0.14f)
         drawLine(grid, Offset(w / 3, 0f), Offset(w / 3, h))
         drawLine(grid, Offset(2 * w / 3, 0f), Offset(2 * w / 3, h))
@@ -285,7 +276,6 @@ fun CompositionOverlay(result: CompositionResult?, locked: Boolean, modifier: Mo
         val r = result ?: return@Canvas
         if (!r.hasSubject) return@Canvas
 
-        // Current subject box — thin white
         val sb = r.subjectBox
         drawRect(
             color = Color.White.copy(alpha = 0.65f),
@@ -294,7 +284,6 @@ fun CompositionOverlay(result: CompositionResult?, locked: Boolean, modifier: Mo
             style = Stroke(2f)
         )
 
-        // Target frame — amber, dashed
         val tb = r.targetFrame
         val dash = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
         drawRect(
@@ -304,7 +293,6 @@ fun CompositionOverlay(result: CompositionResult?, locked: Boolean, modifier: Mo
             style = Stroke(width = 3.5f, pathEffect = dash)
         )
 
-        // Arrow when not aligned
         if (r.alignment < 0.85f) {
             val (vx, vy) = CompositionEngine.arrowVector(r)
             val cx = sb.cx * w

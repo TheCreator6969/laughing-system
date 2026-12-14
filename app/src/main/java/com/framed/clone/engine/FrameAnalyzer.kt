@@ -8,12 +8,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FrameAnalyzer(
     private val scope: CoroutineScope,
     private val detector: SubjectDetector,
-    private val onResult: (CompositionResult) -> Unit
+    private val onResult: (RectF?) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val busy = AtomicBoolean(false)
     private var lastRun = 0L
-    private val intervalMs = 350L
+    private val intervalMs = 300L
 
     @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
@@ -35,9 +35,9 @@ class FrameAnalyzer(
         scope.launch(Dispatchers.Default) {
             try {
                 val box = detector.detect(mediaImage, rotation)
-                onResult(CompositionEngine.analyze(box))
+                onResult(box)
             } catch (_: Exception) {
-                onResult(CompositionEngine.analyze(null))
+                onResult(null)
             } finally {
                 imageProxy.close()
                 busy.set(false)
