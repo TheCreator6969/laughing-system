@@ -59,7 +59,30 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
 
-    var result by remember { mutableStateOf<CompositionResult?>(null) }
+    // Smoothed state
+    var rawResult by remember { mutableStateOf<CompositionResult?>(null) }
+    var smoothResult by remember { mutableStateOf<CompositionResult?>(null) }
+
+    LaunchedEffect(rawResult) {
+        val r = rawResult ?: return@LaunchedEffect
+        val prev = smoothResult
+        smoothResult = if (prev == null) r else {
+            val a = 0.35f // smoothing factor
+            val tb = prev.targetBox
+            val nb = r.targetBox
+            r.copy(
+                subjectCenterX = prev.subjectCenterX * (1 - a) + r.subjectCenterX * a,
+                subjectCenterY = prev.subjectCenterY * (1 - a) + r.subjectCenterY * a,
+                targetBox = RectF(
+                    tb.left * (1 - a) + nb.left * a,
+                    tb.top * (1 - a) + nb.top * a,
+                    tb.right * (1 - a) + nb.right * a,
+                    tb.bottom * (1 - a) + nb.bottom * a
+                )
+            )
+        }
+    }
+
     val previewView = remember {
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
@@ -77,11 +100,12 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 .build()
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
                 .also {
                     it.setAnalyzer(
                         Executors.newSingleThreadExecutor(),
-                        FrameAnalyzer(scope, detector) { r -> result = r }
+                        FrameAnalyzer(scope, detector) { r -> rawResult = r }
                     )
                 }
             provider.unbindAll()
@@ -97,14 +121,14 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-        CompositionOverlay(result, Modifier.fillMaxSize())
+        CompositionOverlay(smoothResult, Modifier.fillMaxSize())
 
         Column(
             Modifier.fillMaxSize().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom
         ) {
-            result?.suggestion?.let {
+            smoothResult?.suggestion?.let {
                 Text(it, color = Paper, fontSize = 16.sp)
                 Spacer(Modifier.height(12.dp))
             }
