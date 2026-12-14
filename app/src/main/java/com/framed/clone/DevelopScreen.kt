@@ -20,8 +20,6 @@ fun DevelopScreen(path: String, onBack: () -> Unit) {
     val bmp = remember(path) {
         if (path.isEmpty()) return@remember null
         val raw = BitmapFactory.decodeFile(path) ?: return@remember null
-        // Saved with targetRotation = ROTATION_0, raw buffer may be rotated 90.
-        // Rotate 90 CW to match portrait upright.
         val m = Matrix().apply { postRotate(90f) }
         Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
     }
@@ -30,7 +28,12 @@ fun DevelopScreen(path: String, onBack: () -> Unit) {
         Modifier.fillMaxSize().background(Ink).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Spacer(Modifier.height(24.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             TextButton(onClick = onBack) { Text("Back", color = Paper) }
             Text("Develop", color = Amber, fontSize = 20.sp)
         }
