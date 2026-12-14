@@ -2,6 +2,7 @@ package com.framed.clone
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
@@ -91,7 +92,10 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     }
 
     val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
     }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
 
@@ -99,15 +103,20 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
         val pf = ProcessCameraProvider.getInstance(context)
         pf.addListener({
             val provider = pf.get()
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
+            val preview = Preview.Builder()
+                .setTargetRotation(Surface.ROTATION_0)
+                .build()
+                .also { it.setSurfaceProvider(previewView.surfaceProvider) }
+
             imageCapture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setTargetRotation(Surface.ROTATION_0)
                 .build()
+
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .setTargetRotation(Surface.ROTATION_0)
                 .build()
                 .also {
                     it.setAnalyzer(
@@ -179,7 +188,6 @@ fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier
         val r = result ?: return@Canvas
         if (r.subjectBox.width == 0f) return@Canvas
 
-        // White box: what ML Kit currently sees
         val sb = r.subjectBox
         drawRect(
             color = Color.White.copy(alpha = 0.7f),
@@ -188,7 +196,6 @@ fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier
             style = Stroke(2f)
         )
 
-        // Amber box: target thirds position
         val tb = r.targetBox
         drawRect(
             color = Amber,
@@ -197,7 +204,6 @@ fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier
             style = Stroke(3f)
         )
 
-        // Arrow from subject to target
         val (vx, vy) = CompositionEngine.arrowVector(r)
         val cx = r.subjectCenterX * w
         val cy = r.subjectCenterY * h
