@@ -1,4 +1,5 @@
 package com.framed.clone
+
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,60 +35,100 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasPerm by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-            == PackageManager.PERMISSION_GRANTED)
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED
+        )
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        hasPerm = it
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { hasPerm = it }
+
+    LaunchedEffect(Unit) {
+        if (!hasPerm) launcher.launch(Manifest.permission.CAMERA)
     }
-    LaunchedEffect(Unit) { if (!hasPerm) launcher.launch(Manifest.permission.CAMERA) }
+
     if (!hasPerm) {
         Box(Modifier.fillMaxSize().background(Ink), contentAlignment = Alignment.Center) {
             Text("Camera permission needed", color = Paper)
         }
         return
     }
+
     val detector = remember { SubjectDetector(context) }
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
+
     var result by remember { mutableStateOf<CompositionResult?>(null) }
-    val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val previewView = remember {
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+    }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+
     LaunchedEffect(Unit) {
         val pf = ProcessCameraProvider.getInstance(context)
         pf.addListener({
             val provider = pf.get()
-            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-            imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            imageCapture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
             val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                .also { it.setAnalyzer(Executors.newSingleThreadExecutor(),
-                    FrameAnalyzer(scope, detector) { r -> result = r }) }
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also {
+                    it.setAnalyzer(
+                        Executors.newSingleThreadExecutor(),
+                        FrameAnalyzer(scope, detector) { r -> result = r }
+                    )
+                }
             provider.unbindAll()
-            provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA,
-                preview, analysis, imageCapture)
+            provider.bindToLifecycle(
+                lifecycleOwner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview,
+                analysis,
+                imageCapture
+            )
         }, ContextCompat.getMainExecutor(context))
     }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         CompositionOverlay(result, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().padding(24.dp),
+
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Bottom) {
-            result?.suggestion?.let { Text(it, color = Paper, fontSize = 16.sp); Spacer(Modifier.height(12.dp)) }
-            Button(onClick = {
-                val ic = imageCapture ?: return@Button
-                val file = File(context.cacheDir, "captures/${System.currentTimeMillis()}.jpg")
-                file.parentFile?.mkdirs()
-                val opts = ImageCapture.OutputFileOptions.Builder(file).build()
-                ic.takePicture(opts, ContextCompat.getMainExecutor(context),
-                    object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(o: ImageCapture.OutputFileResults) { onCaptured(file.absolutePath) }
-                        override fun onError(e: ImageCaptureException) {}
-                    })
-            }, shape = CircleShape,
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            result?.suggestion?.let {
+                Text(it, color = Paper, fontSize = 16.sp)
+                Spacer(Modifier.height(12.dp))
+            }
+            Button(
+                onClick = {
+                    val ic = imageCapture ?: return@Button
+                    val file = File(context.cacheDir, "captures/${System.currentTimeMillis()}.jpg")
+                    file.parentFile?.mkdirs()
+                    val opts = ImageCapture.OutputFileOptions.Builder(file).build()
+                    ic.takePicture(
+                        opts,
+                        ContextCompat.getMainExecutor(context),
+                        object : ImageCapture.OnImageSavedCallback {
+                            override fun onImageSaved(o: ImageCapture.OutputFileResults) {
+                                onCaptured(file.absolutePath)
+                            }
+                            override fun onError(e: ImageCaptureException) {}
+                        }
+                    )
+                },
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Ink),
-                modifier = Modifier.size(72.dp)) { Text("✦", fontSize = 28.sp) }
+                modifier = Modifier.size(72.dp)
+            ) { Text("✦", fontSize = 28.sp) }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -96,18 +137,35 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
 @Composable
 fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        val w = size.width; val h = size.height
+        val w = size.width
+        val h = size.height
         val line = Color.White.copy(alpha = 0.18f)
-        drawLine(line, Offset(w/3, 0f), Offset(w/3, h))
-        drawLine(line, Offset(2*w/3, 0f), Offset(2*w/3, h))
-        drawLine(line, Offset(0f, h/3), Offset(w, h/3))
-        drawLine(line, Offset(0f, 2*h/3), Offset(w, 2*h/3))
+        drawLine(color = line, start = Offset(w / 3, 0f), end = Offset(w / 3, h))
+        drawLine(color = line, start = Offset(2 * w / 3, 0f), end = Offset(2 * w / 3, h))
+        drawLine(color = line, start = Offset(0f, h / 3), end = Offset(w, h / 3))
+        drawLine(color = line, start = Offset(0f, 2 * h / 3), end = Offset(w, 2 * h / 3))
+
         val r = result ?: return@Canvas
         val sb = r.targetBox
-        drawRect(Amber, Offset(sb.left*w, sb.top*h), Size(sb.width*w, sb.height*h), style = Stroke(3f))
+        drawRect(
+            color = Amber,
+            topLeft = Offset(sb.left * w, sb.top * h),
+            size = Size(sb.width * w, sb.height * h),
+            style = Stroke(3f)
+        )
         val (vx, vy) = CompositionEngine.arrowVector(r)
-        val cx = r.subjectCenterX * w; val cy = r.subjectCenterY * h
-        drawLine(Ember, Offset(cx, cy), Offset(cx + vx*90f, cy + vy*90f), strokeWidth = 4f)
-        drawCircle(Ember, 6f, Offset(cx + vx*90f, cy + vy*90f))
+        val cx = r.subjectCenterX * w
+        val cy = r.subjectCenterY * h
+        drawLine(
+            color = Ember,
+            start = Offset(cx, cy),
+            end = Offset(cx + vx * 90f, cy + vy * 90f),
+            strokeWidth = 4f
+        )
+        drawCircle(
+            color = Ember,
+            radius = 6f,
+            center = Offset(cx + vx * 90f, cy + vy * 90f)
+        )
     }
 }
