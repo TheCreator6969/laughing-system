@@ -1,8 +1,113 @@
 package com.framed.clone
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.*
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-@Composable fun CameraScreen(onCaptured: (String) -> Unit) {
-    Box(Modifier.fillMaxSize()) { Text("Camera", color = Paper) }
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.framed.clone.engine.*
+import kotlinx.coroutines.*
+import java.io.File
+import java.util.concurrent.Executors
+
+@Composable
+fun CameraScreen(onCaptured: (String) -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasPerm by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED)
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasPerm = it
+    }
+    LaunchedEffect(Unit) { if (!hasPerm) launcher.launch(Manifest.permission.CAMERA) }
+    if (!hasPerm) {
+        Box(Modifier.fillMaxSize().background(Ink), contentAlignment = Alignment.Center) {
+            Text("Camera permission needed", color = Paper)
+        }
+        return
+    }
+    val detector = remember { SubjectDetector(context) }
+    val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
+    var result by remember { mutableStateOf<CompositionResult?>(null) }
+    val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    LaunchedEffect(Unit) {
+        val pf = ProcessCameraProvider.getInstance(context)
+        pf.addListener({
+            val provider = pf.get()
+            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+            imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                .also { it.setAnalyzer(Executors.newSingleThreadExecutor(),
+                    FrameAnalyzer(scope, detector) { r -> result = r }) }
+            provider.unbindAll()
+            provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA,
+                preview, analysis, imageCapture)
+        }, ContextCompat.getMainExecutor(context))
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        CompositionOverlay(result, Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Bottom) {
+            result?.suggestion?.let { Text(it, color = Paper, fontSize = 16.sp); Spacer(Modifier.height(12.dp)) }
+            Button(onClick = {
+                val ic = imageCapture ?: return@Button
+                val file = File(context.cacheDir, "captures/${System.currentTimeMillis()}.jpg")
+                file.parentFile?.mkdirs()
+                val opts = ImageCapture.OutputFileOptions.Builder(file).build()
+                ic.takePicture(opts, ContextCompat.getMainExecutor(context),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(o: ImageCapture.OutputFileResults) { onCaptured(file.absolutePath) }
+                        override fun onError(e: ImageCaptureException) {}
+                    })
+            }, shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Ink),
+                modifier = Modifier.size(72.dp)) { Text("✦", fontSize = 28.sp) }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val line = Color.White.copy(alpha = 0.18f)
+        drawLine(line, Offset(w/3, 0f), Offset(w/3, h))
+        drawLine(line, Offset(2*w/3, 0f), Offset(2*w/3, h))
+        drawLine(line, Offset(0f, h/3), Offset(w, h/3))
+        drawLine(line, Offset(0f, 2*h/3), Offset(w, 2*h/3))
+        val r = result ?: return@Canvas
+        val sb = r.targetBox
+        drawRect(Amber, Offset(sb.left*w, sb.top*h), Size(sb.width*w, sb.height*h), style = Stroke(3f))
+        val (vx, vy) = CompositionEngine.arrowVector(r)
+        val cx = r.subjectCenterX * w; val cy = r.subjectCenterY * h
+        drawLine(Ember, Offset(cx, cy), Offset(cx + vx*90f, cy + vy*90f), strokeWidth = 4f)
+        drawCircle(Ember, 6f, Offset(cx + vx*90f, cy + vy*90f))
+    }
 }
