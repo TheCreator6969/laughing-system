@@ -62,12 +62,21 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
 
     var rawResult by remember { mutableStateOf<CompositionResult?>(null) }
     var smoothResult by remember { mutableStateOf<CompositionResult?>(null) }
+    var lastSeenAt by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(rawResult) {
         val r = rawResult ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val valid = r.subjectBox.width > 0f
+        if (!valid) {
+            // keep last lock for 700ms before clearing (hysteresis)
+            if (now - lastSeenAt > 700L) smoothResult = null
+            return@LaunchedEffect
+        }
+        lastSeenAt = now
         val prev = smoothResult
         smoothResult = if (prev == null || prev.subjectBox.width == 0f) r else {
-            val a = 0.4f
+            val a = 0.25f
             val sb = prev.subjectBox
             val nb = r.subjectBox
             val tb = prev.targetBox
@@ -190,7 +199,7 @@ fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier
 
         val sb = r.subjectBox
         drawRect(
-            color = Color.White.copy(alpha = 0.7f),
+            color = Color.White.copy(alpha = 0.75f),
             topLeft = Offset(sb.left * w, sb.top * h),
             size = Size(sb.width * w, sb.height * h),
             style = Stroke(2f)

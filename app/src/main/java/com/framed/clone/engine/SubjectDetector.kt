@@ -1,8 +1,8 @@
 package com.framed.clone.engine
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Rect
+import android.media.Image
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -26,45 +26,40 @@ class SubjectDetector(context: Context) {
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-            .setMinFaceSize(0.12f)
+            .setMinFaceSize(0.08f)
             .build()
     )
 
-    suspend fun detectLargest(bitmap: Bitmap, rotationDegrees: Int): RectF? {
-        val faceBox = detectFace(bitmap, rotationDegrees)
-        val objectBox = detectObject(bitmap, rotationDegrees)
-        return when {
-            faceBox != null && objectBox != null -> {
-                // prefer face-centered subject if reasonable
-                if (faceBox.width * faceBox.height > 0.015f) faceBox else objectBox
-            }
-            faceBox != null -> faceBox
-            objectBox != null -> objectBox
-            else -> null
-        }
+    /**
+     * Feeds real YUV mediaImage directly to ML Kit (full color, no luma hack).
+     * Face has strict priority; object detection only used when no face.
+     */
+    suspend fun detect(mediaImage: Image, rotationDegrees: Int): RectF? {
+        val faceBox = detectFace(mediaImage, rotationDegrees)
+        if (faceBox != null) return faceBox
+        return detectObject(mediaImage, rotationDegrees)
     }
 
-    private suspend fun detectFace(bitmap: Bitmap, rot: Int): RectF? =
+    private suspend fun detectFace(image: Image, rot: Int): RectF? =
         suspendCancellableCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, rot)
-            faceDetector.process(image)
+            val input = InputImage.fromMediaImage(image, rot)
+            faceDetector.process(input)
                 .addOnSuccessListener { faces ->
                     if (faces.isEmpty()) { cont.resume(null); return@addOnSuccessListener }
-                    val w = bitmap.width.toFloat()
-                    val h = bitmap.height.toFloat()
-                    val swapped = rot == 90 || rot == 270
-                    val normW = if (swapped) h else w
-                    val normH = if (swapped) w else h
+                    // ML Kit coords are in upright rotated image space
+                    val upright = uprightSize(image, rot)
+                    val w = upright.first
+                    val h = upright.second
 
                     val best = faces.maxBy { f ->
                         f.boundingBox.width() * f.boundingBox.height()
                     }
                     val b = best.boundingBox
-                    // expand face box to approximate upper-body subject
-                    val left = (b.left - b.width() * 0.8f) / normW
-                    val top = (b.top - b.height() * 0.4f) / normH
-                    val right = (b.right + b.width() * 0.8f) / normW
-                    val bottom = (b.bottom + b.height() * 2.2f) / normH
+                    // expand face to human subject box
+                    val left = (b.left - b.width() * 0.9f) / w
+                    val top = (b.top - b.height() * 0.5f) / h
+                    val right = (b.right + b.width() * 0.9f) / w
+                    val bottom = (b.bottom + b.height() * 2.5f) / h
                     cont.resume(
                         RectF(
                             left.coerceIn(0f, 1f),
@@ -77,22 +72,21 @@ class SubjectDetector(context: Context) {
                 .addOnFailureListener { cont.resume(null) }
         }
 
-    private suspend fun detectObject(bitmap: Bitmap, rot: Int): RectF? =
+    private suspend fun detectObject(image: Image, rot: Int): RectF? =
         suspendCancellableCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, rot)
-            objectDetector.process(image)
+            val input = InputImage.fromMediaImage(image, rot)
+            objectDetector.process(input)
                 .addOnSuccessListener { objects ->
-                    val w = bitmap.width.toFloat()
-                    val h = bitmap.height.toFloat()
-                    val swapped = rot == 90 || rot == 270
-                    val normW = if (swapped) h else w
-                    val normH = if (swapped) w else h
+                    val upright = uprightSize(image, rot)
+                    val w = upright.first.toFloat()
+                    val h = upright.second.toFloat()
 
                     val valid = objects.filter { obj ->
                         val bb = obj.boundingBox
-                        val area = (bb.width().toFloat() / normW) * (bb.height().toFloat() / normH)
-                        val hasLabel = obj.labels.isNotEmpty()
-                        area > 0.025f && area < 0.75f && (hasLabel || area > 0.10f)
+                        val area = (bb.width() / w) * (bb.height() / h)
+                        val topLabel = obj.labels.maxByOrNull { it.confidence }
+                        val confident = topLabel != null && topLabel.confidence > 0.65f
+                        area in 0.03f..0.70f && confident
                     }
                     if (valid.isEmpty()) { cont.resume(null); return@addOnSuccessListener }
 
@@ -100,15 +94,21 @@ class SubjectDetector(context: Context) {
                     val bb = best.boundingBox
                     cont.resume(
                         RectF(
-                            (bb.left / normW).coerceIn(0f, 1f),
-                            (bb.top / normH).coerceIn(0f, 1f),
-                            (bb.right / normW).coerceIn(0f, 1f),
-                            (bb.bottom / normH).coerceIn(0f, 1f)
+                            (bb.left / w).coerceIn(0f, 1f),
+                            (bb.top / h).coerceIn(0f, 1f),
+                            (bb.right / w).coerceIn(0f, 1f),
+                            (bb.bottom / h).coerceIn(0f, 1f)
                         )
                     )
                 }
                 .addOnFailureListener { cont.resume(null) }
         }
+
+    private fun uprightSize(image: Image, rot: Int): Pair<Int, Int> {
+        val w = image.width
+        val h = image.height
+        return if (rot == 90 || rot == 270) h to w else w to h
+    }
 
     fun close() {
         objectDetector.close()
