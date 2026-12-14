@@ -16,7 +16,7 @@ class FrameAnalyzer(
 
     private val busy = AtomicBoolean(false)
     private var lastRun = 0L
-    private val intervalMs = 500L // 2 FPS, stops box thrashing
+    private val intervalMs = 400L
 
     @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
@@ -28,12 +28,13 @@ class FrameAnalyzer(
         lastRun = now
 
         val mi = imageProxy.image
+        val rotation = imageProxy.imageInfo.rotationDegrees
         if (mi == null || mi.format != ImageFormat.YUV_420_888) {
             imageProxy.close()
             busy.set(false)
             return
         }
-        val bmp = mi.toLumaBitmap(256)
+        val bmp = mi.toLumaBitmap(320)
         imageProxy.close()
 
         if (bmp == null) {
@@ -43,7 +44,7 @@ class FrameAnalyzer(
 
         scope.launch(Dispatchers.Default) {
             try {
-                val box = detector.detectLargest(bmp)
+                val box = detector.detectLargest(bmp, rotation)
                 onResult(CompositionEngine.analyze(box))
             } finally {
                 busy.set(false)

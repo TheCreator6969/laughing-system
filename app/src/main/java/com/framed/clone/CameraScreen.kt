@@ -59,25 +59,32 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
 
-    // Smoothed state
     var rawResult by remember { mutableStateOf<CompositionResult?>(null) }
     var smoothResult by remember { mutableStateOf<CompositionResult?>(null) }
 
     LaunchedEffect(rawResult) {
         val r = rawResult ?: return@LaunchedEffect
         val prev = smoothResult
-        smoothResult = if (prev == null) r else {
-            val a = 0.35f // smoothing factor
+        smoothResult = if (prev == null || prev.subjectBox.width == 0f) r else {
+            val a = 0.4f
+            val sb = prev.subjectBox
+            val nb = r.subjectBox
             val tb = prev.targetBox
-            val nb = r.targetBox
+            val ntb = r.targetBox
             r.copy(
                 subjectCenterX = prev.subjectCenterX * (1 - a) + r.subjectCenterX * a,
                 subjectCenterY = prev.subjectCenterY * (1 - a) + r.subjectCenterY * a,
+                subjectBox = RectF(
+                    sb.left * (1 - a) + nb.left * a,
+                    sb.top * (1 - a) + nb.top * a,
+                    sb.right * (1 - a) + nb.right * a,
+                    sb.bottom * (1 - a) + nb.bottom * a
+                ),
                 targetBox = RectF(
-                    tb.left * (1 - a) + nb.left * a,
-                    tb.top * (1 - a) + nb.top * a,
-                    tb.right * (1 - a) + nb.right * a,
-                    tb.bottom * (1 - a) + nb.bottom * a
+                    tb.left * (1 - a) + ntb.left * a,
+                    tb.top * (1 - a) + ntb.top * a,
+                    tb.right * (1 - a) + ntb.right * a,
+                    tb.bottom * (1 - a) + ntb.bottom * a
                 )
             )
         }
@@ -170,13 +177,27 @@ fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier
         drawLine(color = line, start = Offset(0f, 2 * h / 3), end = Offset(w, 2 * h / 3))
 
         val r = result ?: return@Canvas
-        val sb = r.targetBox
+        if (r.subjectBox.width == 0f) return@Canvas
+
+        // White box: what ML Kit currently sees
+        val sb = r.subjectBox
         drawRect(
-            color = Amber,
+            color = Color.White.copy(alpha = 0.7f),
             topLeft = Offset(sb.left * w, sb.top * h),
             size = Size(sb.width * w, sb.height * h),
+            style = Stroke(2f)
+        )
+
+        // Amber box: target thirds position
+        val tb = r.targetBox
+        drawRect(
+            color = Amber,
+            topLeft = Offset(tb.left * w, tb.top * h),
+            size = Size(tb.width * w, tb.height * h),
             style = Stroke(3f)
         )
+
+        // Arrow from subject to target
         val (vx, vy) = CompositionEngine.arrowVector(r)
         val cx = r.subjectCenterX * w
         val cy = r.subjectCenterY * h
