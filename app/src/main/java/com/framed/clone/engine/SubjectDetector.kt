@@ -11,21 +11,26 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 class SubjectDetector(context: Context) {
-    private val objectDetector = ObjectDetection.getClient(
-        ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-            .enableMultipleObjects().enableClassification().build()
-    )
+
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-            .setMinFaceSize(0.08f)
+            .setMinFaceSize(0.06f)
+            .build()
+    )
+
+    private val objectDetector = ObjectDetection.getClient(
+        ObjectDetectorOptions.Builder()
+            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+            .enableMultipleObjects()
+            .enableClassification()
             .build()
     )
 
     suspend fun detect(mediaImage: Image, rotationDegrees: Int): RectF? {
+        // Face/person has strict priority
         val face = detectFace(mediaImage, rotationDegrees)
         if (face != null) return face
         return detectObject(mediaImage, rotationDegrees)
@@ -39,12 +44,19 @@ class SubjectDetector(context: Context) {
                     val (w, h) = upright(image, rot)
                     val best = faces.maxBy { it.boundingBox.width() * it.boundingBox.height() }
                     val b = best.boundingBox
+
+                    // Expand face box to approximate head-to-knee person box
+                    val left = (b.left - b.width() * 0.85f) / w
+                    val top = (b.top - b.height() * 0.45f) / h
+                    val right = (b.right + b.width() * 0.85f) / w
+                    val bottom = (b.bottom + b.height() * 2.6f) / h
+
                     cont.resume(
                         RectF(
-                            ((b.left - b.width() * 0.9f) / w).coerceIn(0f, 1f),
-                            ((b.top - b.height() * 0.5f) / h).coerceIn(0f, 1f),
-                            ((b.right + b.width() * 0.9f) / w).coerceIn(0f, 1f),
-                            ((b.bottom + b.height() * 2.5f) / h).coerceIn(0f, 1f)
+                            left.coerceIn(0f, 1f),
+                            top.coerceIn(0f, 1f),
+                            right.coerceIn(0f, 1f),
+                            bottom.coerceIn(0f, 1f)
                         )
                     )
                 }
@@ -59,10 +71,13 @@ class SubjectDetector(context: Context) {
                     val valid = objects.filter { obj ->
                         val bb = obj.boundingBox
                         val area = (bb.width() / w) * (bb.height() / h)
-                        val conf = obj.labels.maxByOrNull { it.confidence }?.confidence ?: 0f
-                        area in 0.03f..0.70f && conf > 0.65f
+                        val label = obj.labels.maxByOrNull { it.confidence }
+                        val conf = label?.confidence ?: 0f
+                        val isPerson = label?.text?.contains("person", ignoreCase = true) == true
+                        area in 0.04f..0.65f && (conf > 0.78f || isPerson)
                     }
                     if (valid.isEmpty()) { cont.resume(null); return@addOnSuccessListener }
+
                     val best = valid.maxBy { it.boundingBox.width() * it.boundingBox.height() }
                     val bb = best.boundingBox
                     cont.resume(
@@ -84,7 +99,7 @@ class SubjectDetector(context: Context) {
     }
 
     fun close() {
-        objectDetector.close()
         faceDetector.close()
+        objectDetector.close()
     }
 }

@@ -64,20 +64,42 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
 
-    var subjectFeed by remember { mutableStateOf<RectF?>(null) }
+    // Raw feed from analyzer, smoothed + held
+    var rawFeed by remember { mutableStateOf<RectF?>(null) }
+    var smoothSubject by remember { mutableStateOf<RectF?>(null) }
+    var lastSeenAt by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(rawFeed) {
+        val now = System.currentTimeMillis()
+        val incoming = rawFeed
+        if (incoming != null) {
+            lastSeenAt = now
+            val prev = smoothSubject
+            smoothSubject = if (prev == null) incoming else {
+                val a = 0.28f
+                RectF(
+                    prev.left * (1 - a) + incoming.left * a,
+                    prev.top * (1 - a) + incoming.top * a,
+                    prev.right * (1 - a) + incoming.right * a,
+                    prev.bottom * (1 - a) + incoming.bottom * a
+                )
+            }
+        } else {
+            // hold last box for 700ms before clearing
+            if (now - lastSeenAt > 700L) smoothSubject = null
+        }
+    }
+
     var lockedTarget by remember { mutableStateOf<RectF?>(null) }
     var scanning by remember { mutableStateOf(false) }
-    var scanResult by remember { mutableStateOf<CompositionResult?>(null) }
+    var status by remember { mutableStateOf("tap scan") }
     var visionScan by remember { mutableStateOf<SceneScan?>(null) }
     var scanningVision by remember { mutableStateOf(false) }
 
-    // live alignment result
-    val liveResult = remember(subjectFeed, lockedTarget, scanning) {
-        when {
-            lockedTarget != null -> CompositionEngine.track(subjectFeed, lockedTarget)
-            scanning -> CompositionEngine.scan(subjectFeed)
-            else -> null
-        }
+    val liveResult: CompositionResult? = when {
+        lockedTarget != null -> CompositionEngine.track(smoothSubject, lockedTarget)
+        scanning && smoothSubject != null -> CompositionEngine.scan(smoothSubject)
+        else -> null
     }
 
     val previewView = remember {
@@ -107,13 +129,21 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     }
 
     fun runScan() {
-        scanning = true
-        scanResult = CompositionEngine.scan(subjectFeed)
-        if (scanResult?.hasSubject == true) {
-            lockedTarget = scanResult?.targetFrame
+        val subject = smoothSubject
+        if (subject == null) {
+            status = "point at a subject first"
+            return
         }
+        val scanned = CompositionEngine.scan(subject)
+        if (!scanned.hasSubject) {
+            status = "find a subject"
+            return
+        }
+        lockedTarget = scanned.targetFrame
+        scanning = false
+        status = scanned.suggestion
 
-        // Fire Gemini vision scan on a frame
+        // Optional Gemini scene analysis on current frame
         scanningVision = true
         captureFrame { bmp ->
             scope.launch {
@@ -148,7 +178,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 .also {
                     it.setAnalyzer(
                         Executors.newSingleThreadExecutor(),
-                        FrameAnalyzer(scope, detector) { box -> subjectFeed = box }
+                        FrameAnalyzer(scope, detector) { box -> rawFeed = box }
                     )
                 }
 
@@ -164,6 +194,11 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     }
 
     val aligned = (liveResult?.alignment ?: 0f) >= 0.85f && liveResult?.hasSubject == true
+    val guidance = when {
+        liveResult?.hasSubject == true -> liveResult.suggestion
+        lockedTarget != null -> "find subject"
+        else -> status
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
@@ -175,7 +210,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom
         ) {
-            // Gemini scene scan card
             if (scanningVision || visionScan != null) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.72f),
@@ -204,22 +238,19 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 }
             }
 
-            // live guidance
-            liveResult?.suggestion?.let { s ->
-                Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text(
-                        s,
-                        color = if (aligned) Amber else Paper,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
+            Surface(
+                color = Color.Black.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Text(
+                    guidance,
+                    color = if (aligned) Amber else Paper,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
+            Spacer(Modifier.height(14.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +298,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 TextButton(onClick = {
                     lockedTarget = null
                     scanning = false
-                    scanResult = null
+                    status = "tap scan"
                     visionScan = null
                 }) {
                     Text("Reset", color = Paper.copy(alpha = 0.7f), fontSize = 13.sp)

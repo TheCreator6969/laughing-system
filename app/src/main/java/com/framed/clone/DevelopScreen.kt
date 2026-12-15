@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 fun DevelopScreen(path: String, onBack: () -> Unit) {
     val context = LocalContext.current
 
+    // Reset everything when a new path arrives
     val original = remember(path) {
         if (path.isEmpty()) return@remember null
         val raw = BitmapFactory.decodeFile(path) ?: return@remember null
@@ -35,17 +36,21 @@ fun DevelopScreen(path: String, onBack: () -> Unit) {
         Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
     }
 
-    var selected by remember { mutableIntStateOf(1) }
-    var developed by remember { mutableStateOf<Bitmap?>(original) }
-    var processing by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(false) }
+    var selected by remember(path) { mutableIntStateOf(1) } // Kodachrome default
+    var developed by remember(path) { mutableStateOf<Bitmap?>(null) }
+    var processing by remember(path) { mutableStateOf(false) }
+    var saved by remember(path) { mutableStateOf(false) }
 
-    LaunchedEffect(selected, original) {
-        val src = original ?: return@LaunchedEffect
+    LaunchedEffect(selected, original, path) {
+        val src = original ?: run {
+            developed = null
+            return@LaunchedEffect
+        }
         processing = true
-        developed = withContext(Dispatchers.Default) {
+        val out = withContext(Dispatchers.Default) {
             FilterRenderer.apply(src, FILM_PRESETS[selected])
         }
+        developed = out
         processing = false
     }
 
