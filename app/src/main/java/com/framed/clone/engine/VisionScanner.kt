@@ -2,6 +2,7 @@ package com.framed.clone.engine
 
 import android.graphics.Bitmap
 import android.util.Base64
+import com.framed.clone.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,79 +21,72 @@ data class SceneScan(
 
 object VisionScanner {
 
-    // Framed's own public proxy worker (from their bundle).
-    // If it rejects without app auth, switch USE_DIRECT_GEMINI = true + your key.
-    private const val WORKER_URL = "https://framed-vision-proxy.shootframed.workers.dev"
-    private const val GEMINI_URL =
-        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    private const val URL_TEMPLATE =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
 
-    private const val USE_DIRECT_GEMINI = false
-    private const val GEMINI_KEY = "YOUR_GEMINI_API_KEY"
-
-    private const val SYSTEM_PROMPT =
-        "You are Framed, a photography coach. Look at the scene and return STRICT JSON: " +
-        "{\"subject\":\"what is the main subject\",\"framingTip\":\"one short rule-of-thirds/composition move\",\"bestSpot\":\"where to move/angle\",\"shotIdea\":\"one crisp idea for the shot\"}. " +
-        "No markdown. No extra text."
+    private const val PROMPT =
+        "You are Framed, an elite photography coach. Analyze this scene for composition. " +
+        "Return ONLY valid JSON with keys: " +
+        "subject (string: what the main subject is), " +
+        "framingTip (string: one short rule-of-thirds or framing move), " +
+        "bestSpot (string: where the photographer should move/tilt/zoom), " +
+        "shotIdea (string: one crisp creative shot idea). " +
+        "No markdown, no extra text."
 
     suspend fun scan(bitmap: Bitmap): SceneScan? = withContext(Dispatchers.IO) {
+        val key = BuildConfig.GEMINI_API_KEY
+        if (key.isBlank()) return@withContext null
+
         try {
-            val scaled = Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * 640f / bitmap.height).toInt().coerceAtLeast(1),
-                640, true
-            )
+            val w = 640
+            val h = (bitmap.height * (w.toFloat() / bitmap.width)).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
             val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
 
-            val payload = JSONObject().apply {
-                put("model", "gemini-2.0-flash")
-                put("temperature", 0.2)
-                put("messages", JSONArray().apply {
+            val body = JSONObject().apply {
+                put("contents", JSONArray().apply {
                     put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", SYSTEM_PROMPT)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", JSONArray().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().apply { put("text", PROMPT) })
                             put(JSONObject().apply {
-                                put("type", "text")
-                                put("text", "Scan this scene and find the shot.")
-                            })
-                            put(JSONObject().apply {
-                                put("type", "image_url")
-                                put("image_url", JSONObject().apply {
-                                    put("url", "data:image/jpeg;base64,$b64")
+                                put("inline_data", JSONObject().apply {
+                                    put("mime_type", "image/jpeg")
+                                    put("data", b64)
                                 })
                             })
                         })
                     })
                 })
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.2)
+                    put("responseMimeType", "application/json")
+                })
             }
 
-            val endpoint = if (USE_DIRECT_GEMINI) GEMINI_URL else WORKER_URL
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val conn = (URL("$URL_TEMPLATE?key=$key").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
-                if (USE_DIRECT_GEMINI) setRequestProperty("Authorization", "Bearer $GEMINI_KEY")
-                connectTimeout = 25000
-                readTimeout = 25000
+                connectTimeout = 30000
+                readTimeout = 30000
                 doOutput = true
             }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
 
-            OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream.bufferedReader().readText()
+            val text = stream.bufferedReader().readText()
             if (code !in 200..299) return@withContext null
 
-            val json = JSONObject(body)
-            val content = json
-                .getJSONArray("choices")
+            val root = JSONObject(text)
+            val content = root
+                .getJSONArray("candidates")
                 .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
+                .getJSONObject("content")
+                .getJSONArray("parts")
+                .getJSONObject(0)
+                .getString("text")
 
             val clean = content.substring(content.indexOf('{'), content.lastIndexOf('}') + 1)
             val obj = JSONObject(clean)
