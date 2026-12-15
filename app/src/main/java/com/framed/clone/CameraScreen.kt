@@ -68,7 +68,6 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     var scanning by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<CompositionResult?>(null) }
     var lastResult by remember { mutableStateOf<CompositionResult?>(null) }
-    var lastSeenAt by remember { mutableLongStateOf(0L) }
 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var minZoom by remember { mutableFloatStateOf(1f) }
@@ -78,15 +77,10 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val subjectState = remember { mutableStateOf<RectF?>(null) }
     LaunchedEffect(subjectState.value) {
         rawSubject = subjectState.value
-        val now = System.currentTimeMillis()
-        if (rawSubject != null) lastSeenAt = now
-
         result = when {
             scanning -> {
                 val r = CompositionEngine.scan(rawSubject)
-                if (r.hasSubject && lockedTarget == null) {
-                    lockedTarget = r.targetFrame
-                }
+                if (r.hasSubject && lockedTarget == null) lockedTarget = r.targetFrame
                 r
             }
             lockedTarget != null -> CompositionEngine.track(rawSubject, lockedTarget)
@@ -98,8 +92,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     LaunchedEffect(lockedTarget, result?.alignment) {
         val cam = camera ?: return@LaunchedEffect
         val r = result ?: return@LaunchedEffect
-        if (!r.hasSubject) return@LaunchedEffect
-        if (r.alignment > 0.85f) return@LaunchedEffect
+        if (!r.hasSubject || r.alignment > 0.85f) return@LaunchedEffect
         val subject = r.subjectBox
         val target = r.targetFrame
         if (subject.width <= 0f) return@LaunchedEffect
@@ -140,9 +133,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 .also {
                     it.setAnalyzer(
                         Executors.newSingleThreadExecutor(),
-                        FrameAnalyzer(scope, detector) { box ->
-                            subjectState.value = box
-                        }
+                        FrameAnalyzer(scope, detector) { box -> subjectState.value = box }
                     )
                 }
             provider.unbindAll()
