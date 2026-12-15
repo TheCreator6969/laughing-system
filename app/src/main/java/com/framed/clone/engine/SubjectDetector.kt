@@ -17,7 +17,7 @@ class SubjectDetector(context: Context) {
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-            .setMinFaceSize(0.06f)
+            .setMinFaceSize(0.05f)
             .build()
     )
 
@@ -30,66 +30,68 @@ class SubjectDetector(context: Context) {
     )
 
     suspend fun detect(mediaImage: Image, rotationDegrees: Int): RectF? {
-        // Face/person has strict priority
-        val face = detectFace(mediaImage, rotationDegrees)
-        if (face != null) return face
-        return detectObject(mediaImage, rotationDegrees)
+        val faceCandidates = detectFaces(mediaImage, rotationDegrees)
+        val objectCandidates = detectObjects(mediaImage, rotationDegrees)
+        val all = faceCandidates + objectCandidates
+        if (all.isEmpty()) return null
+
+        // Score by area, prefer foreground large subject, reject skinny strips
+        return all
+            .filter { r ->
+                val w = r.width
+                val h = r.height
+                val area = w * h
+                val aspect = if (h > 0.001f) w / h else 0f
+                area in 0.035f..0.65f &&
+                    w > 0.12f && h > 0.15f &&
+                    aspect in 0.35f..2.4f
+            }
+            .maxByOrNull { it.width * it.height }
     }
 
-    private suspend fun detectFace(image: Image, rot: Int): RectF? =
+    private suspend fun detectFaces(image: Image, rot: Int): List<RectF> =
         suspendCancellableCoroutine { cont ->
             faceDetector.process(InputImage.fromMediaImage(image, rot))
                 .addOnSuccessListener { faces ->
-                    if (faces.isEmpty()) { cont.resume(null); return@addOnSuccessListener }
+                    if (faces.isEmpty()) { cont.resume(emptyList()); return@addOnSuccessListener }
                     val (w, h) = upright(image, rot)
-                    val best = faces.maxBy { it.boundingBox.width() * it.boundingBox.height() }
-                    val b = best.boundingBox
-
-                    // Expand face box to approximate head-to-knee person box
-                    val left = (b.left - b.width() * 0.85f) / w
-                    val top = (b.top - b.height() * 0.45f) / h
-                    val right = (b.right + b.width() * 0.85f) / w
-                    val bottom = (b.bottom + b.height() * 2.6f) / h
-
-                    cont.resume(
+                    val out = faces.map { f ->
+                        val b = f.boundingBox
                         RectF(
-                            left.coerceIn(0f, 1f),
-                            top.coerceIn(0f, 1f),
-                            right.coerceIn(0f, 1f),
-                            bottom.coerceIn(0f, 1f)
+                            ((b.left - b.width() * 0.9f) / w).coerceIn(0f, 1f),
+                            ((b.top - b.height() * 0.5f) / h).coerceIn(0f, 1f),
+                            ((b.right + b.width() * 0.9f) / w).coerceIn(0f, 1f),
+                            ((b.bottom + b.height() * 2.4f) / h).coerceIn(0f, 1f)
                         )
-                    )
+                    }
+                    cont.resume(out)
                 }
-                .addOnFailureListener { cont.resume(null) }
+                .addOnFailureListener { cont.resume(emptyList()) }
         }
 
-    private suspend fun detectObject(image: Image, rot: Int): RectF? =
+    private suspend fun detectObjects(image: Image, rot: Int): List<RectF> =
         suspendCancellableCoroutine { cont ->
             objectDetector.process(InputImage.fromMediaImage(image, rot))
                 .addOnSuccessListener { objects ->
                     val (w, h) = upright(image, rot)
-                    val valid = objects.filter { obj ->
+                    val out = objects.mapNotNull { obj ->
                         val bb = obj.boundingBox
                         val area = (bb.width() / w) * (bb.height() / h)
                         val label = obj.labels.maxByOrNull { it.confidence }
                         val conf = label?.confidence ?: 0f
                         val isPerson = label?.text?.contains("person", ignoreCase = true) == true
-                        area in 0.04f..0.65f && (conf > 0.78f || isPerson)
+                        if (area in 0.035f..0.65f && (conf > 0.45f || isPerson || area > 0.08f)) {
+                            RectF(
+                                (bb.left / w).coerceIn(0f, 1f),
+                                (bb.top / h).coerceIn(0f, 1f),
+                                (bb.right / w).coerceIn(0f, 1f),
+                                (bb.bottom / h).coerceIn(0f, 1f)
+                            )
+                        } else null
                     }
-                    if (valid.isEmpty()) { cont.resume(null); return@addOnSuccessListener }
-
-                    val best = valid.maxBy { it.boundingBox.width() * it.boundingBox.height() }
-                    val bb = best.boundingBox
-                    cont.resume(
-                        RectF(
-                            (bb.left / w).coerceIn(0f, 1f),
-                            (bb.top / h).coerceIn(0f, 1f),
-                            (bb.right / w).coerceIn(0f, 1f),
-                            (bb.bottom / h).coerceIn(0f, 1f)
-                        )
-                    )
+                    cont.resume(out)
                 }
-                .addOnFailureListener { cont.resume(null) }
+                .addOnFailureListener { cont.resume(emptyList()) }
         }
 
     private fun upright(image: Image, rot: Int): Pair<Float, Float> {
