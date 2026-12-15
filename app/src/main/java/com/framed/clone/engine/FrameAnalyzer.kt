@@ -13,7 +13,7 @@ class FrameAnalyzer(
 
     private val busy = AtomicBoolean(false)
     private var lastRun = 0L
-    private val intervalMs = 300L
+    private val intervalMs = 350L
 
     @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
@@ -34,8 +34,7 @@ class FrameAnalyzer(
 
         scope.launch(Dispatchers.Default) {
             try {
-                val box = detector.detect(mediaImage, rotation)
-                onResult(box)
+                onResult(detector.detect(mediaImage, rotation))
             } catch (_: Exception) {
                 onResult(null)
             } finally {

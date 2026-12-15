@@ -38,6 +38,7 @@ import java.util.concurrent.Executors
 fun CameraScreen(onCaptured: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
     var hasPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
@@ -63,44 +64,20 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     DisposableEffect(Unit) { onDispose { detector.close(); scope.cancel() } }
 
-    var rawSubject by remember { mutableStateOf<RectF?>(null) }
+    var subjectFeed by remember { mutableStateOf<RectF?>(null) }
     var lockedTarget by remember { mutableStateOf<RectF?>(null) }
     var scanning by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<CompositionResult?>(null) }
-    var lastResult by remember { mutableStateOf<CompositionResult?>(null) }
+    var scanResult by remember { mutableStateOf<CompositionResult?>(null) }
+    var visionScan by remember { mutableStateOf<SceneScan?>(null) }
+    var scanningVision by remember { mutableStateOf(false) }
 
-    var camera by remember { mutableStateOf<Camera?>(null) }
-    var minZoom by remember { mutableFloatStateOf(1f) }
-    var maxZoom by remember { mutableFloatStateOf(4f) }
-    var currentZoom by remember { mutableFloatStateOf(1f) }
-
-    val subjectState = remember { mutableStateOf<RectF?>(null) }
-    LaunchedEffect(subjectState.value) {
-        rawSubject = subjectState.value
-        result = when {
-            scanning -> {
-                val r = CompositionEngine.scan(rawSubject)
-                if (r.hasSubject && lockedTarget == null) lockedTarget = r.targetFrame
-                r
-            }
-            lockedTarget != null -> CompositionEngine.track(rawSubject, lockedTarget)
+    // live alignment result
+    val liveResult = remember(subjectFeed, lockedTarget, scanning) {
+        when {
+            lockedTarget != null -> CompositionEngine.track(subjectFeed, lockedTarget)
+            scanning -> CompositionEngine.scan(subjectFeed)
             else -> null
         }
-        if (result != null) lastResult = result
-    }
-
-    LaunchedEffect(lockedTarget, result?.alignment) {
-        val cam = camera ?: return@LaunchedEffect
-        val r = result ?: return@LaunchedEffect
-        if (!r.hasSubject || r.alignment > 0.85f) return@LaunchedEffect
-        val subject = r.subjectBox
-        val target = r.targetFrame
-        if (subject.width <= 0f) return@LaunchedEffect
-        val desiredZoom = (target.width / subject.width).coerceIn(0.85f, 1.25f)
-        val next = (currentZoom * (1f + (desiredZoom - 1f) * 0.12f))
-            .coerceIn(minZoom, maxZoom)
-        currentZoom = next
-        try { cam.cameraControl.setZoomRatio(next) } catch (_: Exception) {}
     }
 
     val previewView = remember {
@@ -110,6 +87,44 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
         }
     }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+
+    fun captureFrame(onBitmap: (android.graphics.Bitmap) -> Unit) {
+        val ic = imageCapture ?: return
+        val file = File(context.cacheDir, "captures/scan_${System.currentTimeMillis()}.jpg")
+        file.parentFile?.mkdirs()
+        val opts = ImageCapture.OutputFileOptions.Builder(file).build()
+        ic.takePicture(
+            opts,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(o: ImageCapture.OutputFileResults) {
+                    val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) onBitmap(bmp)
+                }
+                override fun onError(e: ImageCaptureException) {}
+            }
+        )
+    }
+
+    fun runScan() {
+        scanning = true
+        scanResult = CompositionEngine.scan(subjectFeed)
+        if (scanResult?.hasSubject == true) {
+            lockedTarget = scanResult?.targetFrame
+        }
+
+        // Fire Gemini vision scan on a frame
+        scanningVision = true
+        captureFrame { bmp ->
+            scope.launch {
+                val res = VisionScanner.scan(bmp)
+                withContext(Dispatchers.Main) {
+                    visionScan = res
+                    scanningVision = false
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val pf = ProcessCameraProvider.getInstance(context)
@@ -133,38 +148,64 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 .also {
                     it.setAnalyzer(
                         Executors.newSingleThreadExecutor(),
-                        FrameAnalyzer(scope, detector) { box -> subjectState.value = box }
+                        FrameAnalyzer(scope, detector) { box -> subjectFeed = box }
                     )
                 }
+
             provider.unbindAll()
-            val bound = provider.bindToLifecycle(
+            provider.bindToLifecycle(
                 lifecycleOwner,
                 CameraSelector.DEFAULT_BACK_CAMERA,
                 preview,
                 analysis,
                 imageCapture
             )
-            camera = bound
-            val zs = bound.cameraInfo.zoomState.value
-            minZoom = zs?.minZoomRatio ?: 1f
-            maxZoom = zs?.maxZoomRatio ?: 4f
-            currentZoom = zs?.zoomRatio ?: 1f
         }, ContextCompat.getMainExecutor(context))
     }
 
-    val aligned = (result?.alignment ?: 0f) >= 0.85f && result?.hasSubject == true
-    val showOverlay = result ?: lastResult
+    val aligned = (liveResult?.alignment ?: 0f) >= 0.85f && liveResult?.hasSubject == true
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-        CompositionOverlay(result = showOverlay, locked = lockedTarget != null, Modifier.fillMaxSize())
+
+        CompositionOverlay(result = liveResult, modifier = Modifier.fillMaxSize())
 
         Column(
-            Modifier.fillMaxSize().padding(24.dp),
+            Modifier.fillMaxSize().padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom
         ) {
-            result?.suggestion?.let { s ->
+            // Gemini scene scan card
+            if (scanningVision || visionScan != null) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        if (scanningVision) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = Amber, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("Scanning scene…", color = Paper, fontSize = 14.sp)
+                            }
+                        } else {
+                            val v = visionScan!!
+                            if (v.subject.isNotBlank())
+                                Text("Subject: ${v.subject}", color = Amber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            if (v.shotIdea.isNotBlank())
+                                Text(v.shotIdea, color = Paper, fontSize = 14.sp)
+                            if (v.framingTip.isNotBlank())
+                                Text("Frame: ${v.framingTip}", color = Paper.copy(alpha = 0.85f), fontSize = 13.sp)
+                            if (v.bestSpot.isNotBlank())
+                                Text("Move: ${v.bestSpot}", color = Paper.copy(alpha = 0.85f), fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+
+            // live guidance
+            liveResult?.suggestion?.let { s ->
                 Surface(
                     color = Color.Black.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(20.dp)
@@ -177,7 +218,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
             }
 
             Row(
@@ -186,16 +227,7 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(
-                    onClick = {
-                        scanning = true
-                        lockedTarget = null
-                        scope.launch {
-                            val r = CompositionEngine.scan(subjectState.value)
-                            if (r.hasSubject) lockedTarget = r.targetFrame
-                            result = r
-                            lastResult = r
-                        }
-                    },
+                    onClick = { runScan() },
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Paper.copy(alpha = 0.15f),
@@ -227,33 +259,27 @@ fun CameraScreen(onCaptured: (String) -> Unit) {
                         containerColor = if (aligned) Amber else Color.DarkGray,
                         contentColor = if (aligned) Ink else Paper.copy(alpha = 0.5f)
                     ),
-                    modifier = Modifier.size(76.dp)
+                    modifier = Modifier.size(74.dp)
                 ) {
-                    Text("✦", fontSize = 30.sp)
+                    Text("✦", fontSize = 28.sp)
                 }
 
                 TextButton(onClick = {
                     lockedTarget = null
                     scanning = false
-                    result = null
-                    lastResult = null
-                    camera?.let {
-                        scope.launch {
-                            try { it.cameraControl.setZoomRatio(1f) } catch (_: Exception) {}
-                        }
-                    }
-                    currentZoom = 1f
+                    scanResult = null
+                    visionScan = null
                 }) {
                     Text("Reset", color = Paper.copy(alpha = 0.7f), fontSize = 13.sp)
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
         }
     }
 }
 
 @Composable
-fun CompositionOverlay(result: CompositionResult?, locked: Boolean, modifier: Modifier = Modifier) {
+fun CompositionOverlay(result: CompositionResult?, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
